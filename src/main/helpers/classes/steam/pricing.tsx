@@ -2,13 +2,80 @@ import { getValue, setValue } from './settings';
 import axios from 'axios';
 import EventEmitter from 'events';
 import dotenv from 'dotenv';
-dotenv.config()
+dotenv.config();
 
 class MyEmitter extends EventEmitter {}
 export const pricingEmitter = new MyEmitter();
 
 const PRICE_PLACEHOLDER_THRESHOLD = Number.MAX_VALUE / 1024;
 const MAX_REASONABLE_MARKET_PRICE = 10000000;
+const STEAM_MARKET_APP_ID = 730;
+
+function encodeMarketHashName(name) {
+  return encodeURIComponent(name || '').replace(/%20/g, '+');
+}
+
+export function parseSteamMarketRenderPayload(payload) {
+  if (typeof payload !== 'object' || payload == null) {
+    return { steamPrice: 0, iconUrl: '' };
+  }
+
+  let steamPrice = 0;
+  const listingInfo = payload?.listinginfo || {};
+  for (const listing of Object.values(listingInfo)) {
+    const convertedPrice =
+      typeof listing === 'object' && listing != null
+        ? listing['converted_price']
+        : undefined;
+    if (typeof convertedPrice !== 'number' || convertedPrice <= 0) {
+      continue;
+    }
+
+    const normalizedPrice = normalizeProviderPrice(convertedPrice / 100);
+    if (
+      normalizedPrice > 0 &&
+      (steamPrice == 0 || normalizedPrice < steamPrice)
+    ) {
+      steamPrice = normalizedPrice;
+    }
+  }
+
+  let iconUrl = '';
+  const assets = payload?.assets?.[String(STEAM_MARKET_APP_ID)]?.['2'];
+  if (typeof assets === 'object' && assets != null) {
+    const firstAsset = Object.values(assets)[0];
+    if (
+      typeof firstAsset === 'object' &&
+      firstAsset != null &&
+      typeof firstAsset['icon_url'] === 'string'
+    ) {
+      iconUrl = firstAsset['icon_url'];
+    }
+  }
+
+  return { steamPrice, iconUrl };
+}
+
+async function fetchSteamMarketFallback(itemNamePricing) {
+  const encodedName = encodeMarketHashName(itemNamePricing);
+  const url =
+    `https://steamcommunity.com/market/listings/${STEAM_MARKET_APP_ID}/${encodedName}` +
+    '/render/?query=&start=0&count=10&currency=1&norender=1';
+
+  try {
+    const response = await axios.get(url, {
+      timeout: 7000,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+      },
+    });
+    return parseSteamMarketRenderPayload(response?.data);
+  } catch (_error) {
+    console.log('Steam market fallback failed for', itemNamePricing);
+    return { steamPrice: 0, iconUrl: '' };
+  }
+}
 
 function normalizeProviderPrice(value) {
   let parsedValue = value;
@@ -76,7 +143,7 @@ export async function getPrices(cas) {
       console.log(
         'prices, response',
         typeof response === 'object',
-        response !== null
+        response !== null,
       );
       if (typeof response === 'object' && response !== null) {
         if (hasValidPricingValue(response.data)) {
@@ -172,10 +239,7 @@ export class runItems {
     this.prices = pricingData;
   }
   async makeSinglerequest(itemRow) {
-    const baseName = itemRow.item_name.replaceAll(
-      '(Holo/Foil)',
-      '(Holo-Foil)'
-    );
+    const baseName = itemRow.item_name.replaceAll('(Holo/Foil)', '(Holo-Foil)');
     const hasWear =
       itemRow.item_wear_name !== undefined && itemRow.item_wear_name !== '';
     let itemNamePricing = hasWear
@@ -224,12 +288,20 @@ export class runItems {
       ) {
         pricingDict.steam_listing = normalizeProviderPrice(buffPrice * 0.8);
       }
+      if (pricingDict.steam_listing <= 0) {
+        const fallbackResult = await fetchSteamMarketFallback(itemNamePricing);
+        if (fallbackResult.steamPrice > 0) {
+          pricingDict.steam_listing = fallbackResult.steamPrice;
+        }
+      }
+
       itemRow['pricing'] = pricingDict;
       return itemRow;
     } else {
+      const fallbackResult = await fetchSteamMarketFallback(itemNamePricing);
       const pricingDict = {
         buff163: 0,
-        steam_listing: 0,
+        steam_listing: fallbackResult.steamPrice,
         skinport: 0,
         bitskins: 0,
       };
