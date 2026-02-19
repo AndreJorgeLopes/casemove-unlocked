@@ -10,9 +10,39 @@ export const pricingEmitter = new MyEmitter();
 const PRICE_PLACEHOLDER_THRESHOLD = Number.MAX_VALUE / 1024;
 const MAX_REASONABLE_MARKET_PRICE = 10000000;
 const STEAM_MARKET_APP_ID = 730;
+const STEAM_MARKET_429_COOLDOWN_MS = 60 * 1000;
+const steamMarketFallbackCache = new Map();
+const steamMarketFallbackCooldown = new Map();
+
+function getDefaultPricing() {
+  return {
+    buff163: 0,
+    steam_listing: 0,
+    skinport: 0,
+    bitskins: 0,
+  };
+}
 
 function encodeMarketHashName(name) {
   return encodeURIComponent(name || '').replace(/%20/g, '+');
+}
+
+function getErrorStatusCode(error) {
+  if (typeof error !== 'object' || error == null || !('response' in error)) {
+    return undefined;
+  }
+
+  const response = error.response;
+  if (
+    typeof response !== 'object' ||
+    response == null ||
+    !('status' in response)
+  ) {
+    return undefined;
+  }
+
+  const status = response.status;
+  return typeof status === 'number' ? status : undefined;
 }
 
 export function parseSteamMarketRenderPayload(payload) {
@@ -57,6 +87,19 @@ export function parseSteamMarketRenderPayload(payload) {
 }
 
 async function fetchSteamMarketFallback(itemNamePricing) {
+  if (steamMarketFallbackCache.has(itemNamePricing)) {
+    return steamMarketFallbackCache.get(itemNamePricing);
+  }
+
+  const cooldownUntil = steamMarketFallbackCooldown.get(itemNamePricing) || 0;
+  if (Date.now() < cooldownUntil) {
+    console.log(
+      '[pricing:fallback] cool down active, skipping market request',
+      itemNamePricing,
+    );
+    return { steamPrice: 0, iconUrl: '' };
+  }
+
   const encodedName = encodeMarketHashName(itemNamePricing);
   const url =
     `https://steamcommunity.com/market/listings/${STEAM_MARKET_APP_ID}/${encodedName}` +
@@ -70,9 +113,35 @@ async function fetchSteamMarketFallback(itemNamePricing) {
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
       },
     });
-    return parseSteamMarketRenderPayload(response?.data);
-  } catch (_error) {
-    console.log('Steam market fallback failed for', itemNamePricing);
+    const fallbackResult = parseSteamMarketRenderPayload(response?.data);
+    if (fallbackResult.steamPrice > 0 || fallbackResult.iconUrl !== '') {
+      steamMarketFallbackCache.set(itemNamePricing, fallbackResult);
+    } else {
+      console.log(
+        '[pricing:fallback] market payload had no usable price/icon',
+        itemNamePricing,
+      );
+    }
+    return fallbackResult;
+  } catch (error) {
+    const errorStatusCode = getErrorStatusCode(error);
+    console.log(
+      '[pricing:fallback] market request failed',
+      itemNamePricing,
+      'status=',
+      errorStatusCode,
+    );
+    if (errorStatusCode === 429) {
+      steamMarketFallbackCooldown.set(
+        itemNamePricing,
+        Date.now() + STEAM_MARKET_429_COOLDOWN_MS,
+      );
+      console.log(
+        '[pricing:fallback] applying 429 cool down',
+        itemNamePricing,
+        `for ${STEAM_MARKET_429_COOLDOWN_MS}ms`,
+      );
+    }
     return { steamPrice: 0, iconUrl: '' };
   }
 }
@@ -239,95 +308,117 @@ export class runItems {
     this.prices = pricingData;
   }
   async makeSinglerequest(itemRow) {
-    const baseName = itemRow.item_name.replaceAll('(Holo/Foil)', '(Holo-Foil)');
-    const hasWear =
-      itemRow.item_wear_name !== undefined && itemRow.item_wear_name !== '';
-    let itemNamePricing = hasWear
-      ? baseName + ' (' + itemRow.item_wear_name + ')'
-      : baseName;
-
-    if (!this.prices[itemNamePricing] && this.prices[baseName]) {
-      itemNamePricing = baseName;
-    }
-
-    if (this.prices[itemNamePricing] !== undefined) {
-      const buffPrice = normalizeProviderPrice(
-        this.prices[itemNamePricing]?.buff163?.starting_at?.price,
+    try {
+      const baseName = itemRow.item_name.replaceAll(
+        '(Holo/Foil)',
+        '(Holo-Foil)',
       );
-      const skinportPrice = normalizeProviderPrice(
-        this.prices[itemNamePricing]?.skinport?.starting_at,
-      );
+      const hasWear =
+        itemRow.item_wear_name !== undefined && itemRow.item_wear_name !== '';
+      let itemNamePricing = hasWear
+        ? baseName + ' (' + itemRow.item_wear_name + ')'
+        : baseName;
+      const allPrices =
+        typeof this.prices === 'object' && this.prices != null
+          ? this.prices
+          : {};
 
-      const steamCandidates = [
-        this.prices[itemNamePricing]?.steam?.last_24h,
-        this.prices[itemNamePricing]?.steam?.last_7d,
-        this.prices[itemNamePricing]?.steam?.last_30d,
-        this.prices[itemNamePricing]?.steam?.last_90d,
-      ];
-      let steamPrice = 0;
-      steamCandidates.some((candidate) => {
-        const normalized = normalizeProviderPrice(candidate);
-        if (normalized > 0) {
-          steamPrice = normalized;
-          return true;
+      if (!allPrices[itemNamePricing] && allPrices[baseName]) {
+        itemNamePricing = baseName;
+      }
+
+      if (allPrices[itemNamePricing] !== undefined) {
+        const buffPrice = normalizeProviderPrice(
+          allPrices[itemNamePricing]?.buff163?.starting_at?.price,
+        );
+        const skinportPrice = normalizeProviderPrice(
+          allPrices[itemNamePricing]?.skinport?.starting_at,
+        );
+
+        const steamCandidates = [
+          allPrices[itemNamePricing]?.steam?.last_24h,
+          allPrices[itemNamePricing]?.steam?.last_7d,
+          allPrices[itemNamePricing]?.steam?.last_30d,
+          allPrices[itemNamePricing]?.steam?.last_90d,
+        ];
+        let steamPrice = 0;
+        steamCandidates.some((candidate) => {
+          const normalized = normalizeProviderPrice(candidate);
+          if (normalized > 0) {
+            steamPrice = normalized;
+            return true;
+          }
+
+          return false;
+        });
+
+        const pricingDict = {
+          buff163: buffPrice,
+          steam_listing: steamPrice,
+          skinport: skinportPrice,
+          bitskins: 0,
+        };
+        if (
+          normalizeProviderPrice(allPrices[itemNamePricing]?.steam?.last_7d) ===
+            0 &&
+          buffPrice > 2000
+        ) {
+          pricingDict.steam_listing = normalizeProviderPrice(buffPrice * 0.8);
+        }
+        if (pricingDict.steam_listing <= 0) {
+          const fallbackResult =
+            await fetchSteamMarketFallback(itemNamePricing);
+          if (fallbackResult.steamPrice > 0) {
+            pricingDict.steam_listing = fallbackResult.steamPrice;
+          } else {
+            console.log(
+              '[pricing:item] missing steam listing after fallback',
+              itemNamePricing,
+            );
+          }
         }
 
-        return false;
-      });
-
-      const pricingDict = {
-        buff163: buffPrice,
-        steam_listing: steamPrice,
-        skinport: skinportPrice,
-        bitskins: 0,
-      };
-      if (
-        normalizeProviderPrice(this.prices[itemNamePricing]?.steam?.last_7d) ===
-          0 &&
-        buffPrice > 2000
-      ) {
-        pricingDict.steam_listing = normalizeProviderPrice(buffPrice * 0.8);
+        itemRow['pricing'] = pricingDict;
+        return itemRow;
       }
+
+      const fallbackResult = await fetchSteamMarketFallback(itemNamePricing);
+      const pricingDict = getDefaultPricing();
+      pricingDict.steam_listing = fallbackResult.steamPrice;
       if (pricingDict.steam_listing <= 0) {
-        const fallbackResult = await fetchSteamMarketFallback(itemNamePricing);
-        if (fallbackResult.steamPrice > 0) {
-          pricingDict.steam_listing = fallbackResult.steamPrice;
-        }
+        console.log(
+          '[pricing:item] no base or fallback market price found',
+          itemNamePricing,
+        );
       }
-
       itemRow['pricing'] = pricingDict;
       return itemRow;
-    } else {
-      const fallbackResult = await fetchSteamMarketFallback(itemNamePricing);
-      const pricingDict = {
-        buff163: 0,
-        steam_listing: fallbackResult.steamPrice,
-        skinport: 0,
-        bitskins: 0,
-      };
-      itemRow['pricing'] = pricingDict;
+    } catch (error) {
+      console.log(
+        '[pricing:item] makeSinglerequest failed',
+        itemRow?.item_name,
+        error,
+      );
+      itemRow['pricing'] = getDefaultPricing();
       return itemRow;
     }
   }
   async handleItem(itemRow) {
-    const returnRows = [] as any;
-    itemRow.forEach((element) => {
-      if (element.item_name !== undefined && element.item_moveable == true) {
-        this.makeSinglerequest(element).then((returnValue) => {
-          returnRows.push(returnValue);
-        });
-      }
-    });
-    pricingEmitter.emit('result', itemRow);
+    const returnRows = await Promise.all(
+      itemRow.map(async (element) => {
+        if (element.item_name !== undefined && element.item_moveable == true) {
+          return this.makeSinglerequest(element);
+        }
+        return element;
+      }),
+    );
+    pricingEmitter.emit('result', returnRows);
   }
 
   async handleTradeUp(itemRow) {
-    const returnRows = [] as any;
-    itemRow.forEach((element) => {
-      this.makeSinglerequest(element).then((returnValue) => {
-        returnRows.push(returnValue);
-      });
-    });
-    pricingEmitter.emit('result', itemRow);
+    const returnRows = await Promise.all(
+      itemRow.map(async (element) => this.makeSinglerequest(element)),
+    );
+    pricingEmitter.emit('result', returnRows);
   }
 }
