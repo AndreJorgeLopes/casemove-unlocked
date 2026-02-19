@@ -199,23 +199,24 @@ const createWindow = async () => {
       UpsertKeyValue(responseHeaders, 'Access-Control-Allow-Headers', ['*']);
 
       UpsertKeyValue(responseHeaders, 'Content-Security-Policy', [
-          "default-src 'self' 'unsafe-inline' data:; " +
-            "script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
-            "style-src 'self' 'unsafe-inline'; " +
-            "img-src 'self' data: " +
-            'https://raw.githubusercontent.com ' +
-            'https://steamcommunity.com ' +
-            'https://avatars.steamstatic.com ' +
-            'https://avatars.akamai.steamstatic.com ' +
-            'https://avatars.fastly.steamstatic.com ' +
-            'https://avatars.cloudflare.steamstatic.com ' +
-            'https://community.cloudflare.steamstatic.com ' +
-            'https://steamcdn-a.akamaihd.net ' +
-            'https://cdn.steamcommunity.com ' +
-            'http://cdn.steamcommunity.com ' +
-            'https://media.steampowered.com ' +
-            'http://media.steampowered.com; ' +
-            "connect-src 'self' https://steamcommunity.com;",
+        "default-src 'self' 'unsafe-inline' data:; " +
+          "script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
+          "style-src 'self' 'unsafe-inline'; " +
+          "img-src 'self' data: " +
+          'https://raw.githubusercontent.com ' +
+          'https://steamcommunity.com ' +
+          'https://avatars.steamstatic.com ' +
+          'https://avatars.akamai.steamstatic.com ' +
+          'https://avatars.fastly.steamstatic.com ' +
+          'https://avatars.cloudflare.steamstatic.com ' +
+          'https://community.cloudflare.steamstatic.com ' +
+          'https://images.skinledger.com ' +
+          'https://steamcdn-a.akamaihd.net ' +
+          'https://cdn.steamcommunity.com ' +
+          'http://cdn.steamcommunity.com ' +
+          'https://media.steampowered.com ' +
+          'http://media.steampowered.com; ' +
+          "connect-src 'self' https://steamcommunity.com;",
       ]);
 
       callback({

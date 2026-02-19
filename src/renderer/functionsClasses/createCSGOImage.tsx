@@ -1,3 +1,6 @@
-export function createCSGOImage ( urlEndpath : string ) : string {
-  return 'https://raw.githubusercontent.com/SkinDelta/go-cs2-cdn/refs/heads/main/static/panorama/images/' + urlEndpath + '.png'
+export function createCSGOImage(urlEndpath?: string): string {
+  const normalizedPath = (urlEndpath || '').replace(/^\/+/, '');
+  return (
+    'https://images.skinledger.com/counterstrike/' + normalizedPath + '.png'
+  );
 }
