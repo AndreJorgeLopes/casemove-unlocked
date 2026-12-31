@@ -20,7 +20,10 @@ function Content() {
     if (refreshButtonTimeout.current) {
       clearTimeout(refreshButtonTimeout.current);
     }
-    refreshButtonTimeout.current = setTimeout(() => setLoadingButton(false), 300);
+    refreshButtonTimeout.current = setTimeout(
+      () => setLoadingButton(false),
+      300,
+    );
   }
 
   useEffect(() => {
@@ -41,7 +44,7 @@ function Content() {
   }, []);
 
   return (
-    <>
+    <div className="h-full min-h-0 overflow-y-auto">
       {/* Page title & actions */}
       <div className="border-b border-gray-200 px-4 py-4 sm:flex sm:items-center sm:justify-between sm:px-6 lg:px-8 dark:border-opacity-50">
         <div className="flex-1 min-w-0">
@@ -84,7 +87,7 @@ function Content() {
           <InventoryRowsComponent />
         </div>
       </div>
-    </>
+    </div>
   );
 }
 
